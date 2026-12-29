@@ -83,8 +83,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "How to use Obbo256 Bot:\n"
         "• Tap Ask AI, then send your question.\n"
         "• Follow-up questions use recent conversation context.\n"
-        "• Use /newchat to start a fresh conversation.\n"
-        "• Use /forget to clear your conversation history.\n"
+        "• Use /newthread to start a separate topic thread.\n"
+        "• Use /threads to switch between your threads.\n"
+        "• Use /rename Your title to rename the active thread.\n"
+        "• Use /deletethread to delete the active thread.\n"
+        "• Use /forget to clear history in all threads.\n"
         "• Use /cancel to stop the current question.\n"
         "• Use /start to return to the menu.",
         reply_markup=MENU,
@@ -107,7 +110,11 @@ async def new_thread(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     threads[thread_id] = {"title": title, "history": []}
     context.user_data["active_thread"] = thread_id
     await update.effective_message.reply_text(
-        "Created and opened: " + title, reply_markup=threads_keyboard(context)
+        "✅ " + title + " created and opened.\n\n"
+        "This thread is ready. Send your first message now, and I'll keep "
+        "the conversation in this topic.\n\n"
+        "To switch topics, use /threads.",
+        reply_markup=threads_keyboard(context),
     )
 
 
@@ -166,7 +173,8 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await query.message.reply_text("Send your question in a message. Use /cancel to stop.")
     elif query.data == "help":
         await query.message.reply_text(
-            "Tap Ask AI and send a question. Commands: /start, /help, /about, /cancel, /newchat, /forget.",
+            "Send a message to chat with the AI. Commands: /start, /help, /about, "
+            "/newthread, /threads, /rename, /deletethread, /forget, /cancel.",
             reply_markup=MENU,
         )
     elif query.data == "about":
@@ -181,8 +189,13 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         title = "Thread " + str(len(threads) + 1)
         threads[thread_id] = {"title": title, "history": []}
         context.user_data["active_thread"] = thread_id
-        await query.message.reply_text("Created and opened: " + title,
-                                       reply_markup=threads_keyboard(context))
+        await query.message.reply_text(
+            "✅ " + title + " created and opened.\n\n"
+            "This thread is ready. Send your first message now, and I'll keep "
+            "the conversation in this topic.\n\n"
+            "To switch topics, use /threads.",
+            reply_markup=threads_keyboard(context),
+        )
     elif query.data == "thread_list":
         if not thread_store(context):
             thread_store(context)["general"] = {"title": "General", "history": []}
