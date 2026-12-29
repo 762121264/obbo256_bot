@@ -121,12 +121,7 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     prompt = (message.text or "").strip()
 
-    if not context.user_data.get("awaiting_prompt"):
-        await message.reply_text(
-            "Choose Ask AI from the menu first, or send /start.", reply_markup=MENU
-        )
-        return
-
+    # Treat every ordinary text message as an AI prompt; users need not tap Ask AI first.
     if not prompt:
         await message.reply_text("Please send a text question, or use /cancel.")
         return
