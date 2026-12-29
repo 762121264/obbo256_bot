@@ -22,6 +22,15 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
+# Keep a short, separate conversation history for each Telegram user.
+# This is in-memory state: it resets when the bot process restarts.
+MAX_HISTORY_MESSAGES = 12
+SYSTEM_PROMPT = (
+    "You are Obbo256 Bot, a helpful, accurate, respectful general-purpose AI assistant. "
+    "Use the conversation history to understand follow-up questions. If unsure, say so. "
+    "Do not claim to have performed actions you have not performed."
+)
+
 MENU = InlineKeyboardMarkup(
     [
         [InlineKeyboardButton("Ask AI", callback_data="ask_ai")],
@@ -37,7 +46,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data["awaiting_prompt"] = False
     await update.effective_message.reply_text(
         "Welcome to Obbo256 Bot!\n\n"
-        "Your general-purpose AI assistant. Choose an option below or send /help.",
+        "Your general-purpose AI assistant. Choose an option below or send /help. "
+        "I can remember the recent conversation while the bot is running.",
         reply_markup=MENU,
     )
 
@@ -46,9 +56,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await update.effective_message.reply_text(
         "How to use Obbo256 Bot:\n"
         "• Tap Ask AI, then send your question.\n"
-        "• Use /start to return to the menu.\n"
+        "• Follow-up questions use recent conversation context.\n"
+        "• Use /newchat to start a fresh conversation.\n"
+        "• Use /forget to clear your conversation history.\n"
         "• Use /cancel to stop the current question.\n"
-        "• Use /about to learn about this bot.",
+        "• Use /start to return to the menu.",
         reply_markup=MENU,
     )
 
@@ -57,6 +69,24 @@ async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await update.effective_message.reply_text(
         "Obbo256 Bot is an independent, general-purpose Telegram AI assistant. "
         "It is not affiliated with a news organisation.",
+        reply_markup=MENU,
+    )
+
+
+async def new_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.user_data["conversation_history"] = []
+    context.user_data["awaiting_prompt"] = False
+    await update.effective_message.reply_text(
+        "A new conversation has started. Your next question will not use earlier chat context.",
+        reply_markup=MENU,
+    )
+
+
+async def forget_history(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.user_data.pop("conversation_history", None)
+    context.user_data["awaiting_prompt"] = False
+    await update.effective_message.reply_text(
+        "Your conversation history in this running bot session has been cleared.",
         reply_markup=MENU,
     )
 
@@ -70,7 +100,7 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await query.message.reply_text("Send your question in a message. Use /cancel to stop.")
     elif query.data == "help":
         await query.message.reply_text(
-            "Tap Ask AI and send a question. Commands: /start, /help, /about, /cancel.",
+            "Tap Ask AI and send a question. Commands: /start, /help, /about, /cancel, /newchat, /forget.",
             reply_markup=MENU,
         )
     elif query.data == "about":
@@ -82,7 +112,9 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data["awaiting_prompt"] = False
-    await update.effective_message.reply_text("Cancelled. Use the menu whenever you're ready.", reply_markup=MENU)
+    await update.effective_message.reply_text(
+        "Cancelled. Use the menu whenever you're ready.", reply_markup=MENU
+    )
 
 
 async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -90,7 +122,9 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     prompt = (message.text or "").strip()
 
     if not context.user_data.get("awaiting_prompt"):
-        await message.reply_text("Choose Ask AI from the menu first, or send /start.", reply_markup=MENU)
+        await message.reply_text(
+            "Choose Ask AI from the menu first, or send /start.", reply_markup=MENU
+        )
         return
 
     if not prompt:
@@ -106,17 +140,22 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     context.user_data["awaiting_prompt"] = False
-    status = await message.reply_text("Working on your question…")
+    status = await message.reply_text("Thinking…")
+
+    history = context.user_data.setdefault("conversation_history", [])
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages.extend(history[-MAX_HISTORY_MESSAGES:])
+    messages.append({"role": "user", "content": prompt[:12000]})
 
     payload = {
         "model": AI_MODEL,
-        "messages": [
-            {"role": "system", "content": "You are a helpful, accurate, respectful general-purpose assistant. If unsure, say so."},
-            {"role": "user", "content": prompt[:12000]},
-        ],
+        "messages": messages,
         "temperature": 0.7,
     }
-    headers = {"Authorization": f"Bearer {AI_API_KEY}", "Content-Type": "application/json"}
+    headers = {
+        "Authorization": f"Bearer {AI_API_KEY}",
+        "Content-Type": "application/json",
+    }
 
     try:
         async with httpx.AsyncClient(timeout=45.0) as client:
@@ -127,14 +166,26 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             response.raise_for_status()
             data = response.json()
+
         answer = data["choices"][0]["message"]["content"].strip()
         if not answer:
             answer = "I couldn't produce an answer. Please try again."
-        # Telegram message text must be below 4096 characters.
+
+        # Save only successful exchanges, keeping a bounded recent context.
+        history.extend(
+            [
+                {"role": "user", "content": prompt[:12000]},
+                {"role": "assistant", "content": answer[:12000]},
+            ]
+        )
+        context.user_data["conversation_history"] = history[-MAX_HISTORY_MESSAGES:]
         await status.edit_text(answer[:4000])
+
     except httpx.HTTPStatusError as exc:
         logger.warning("AI provider returned HTTP %s", exc.response.status_code)
-        await status.edit_text("The AI service rejected the request. Please check the AI provider settings.")
+        await status.edit_text(
+            "The AI service rejected the request. Please check the AI provider settings."
+        )
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
         logger.exception("AI request failed")
         await status.edit_text("I couldn't reach the AI service. Please try again later.")
@@ -142,13 +193,17 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 def main() -> None:
     if not TELEGRAM_BOT_TOKEN:
-        raise RuntimeError("Set TELEGRAM_BOT_TOKEN in the hosting environment before starting the bot.")
+        raise RuntimeError(
+            "Set TELEGRAM_BOT_TOKEN in the hosting environment before starting the bot."
+        )
 
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("about", about_command))
     app.add_handler(CommandHandler("cancel", cancel))
+    app.add_handler(CommandHandler("newchat", new_chat))
+    app.add_handler(CommandHandler("forget", forget_history))
     app.add_handler(CallbackQueryHandler(menu_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ask_ai))
 
