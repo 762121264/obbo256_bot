@@ -126,6 +126,15 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await message.reply_text("Please send a text question, or use /cancel.")
         return
 
+    # Handle simple greetings naturally instead of echoing the greeting back.
+    normalized = prompt.casefold().strip(" !.,?\\t\\n")
+    if normalized in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening", "how are you"}:
+        await message.reply_text(
+            "Hello! I'm Obbo256 Bot. What would you like help with today?",
+            reply_markup=MENU,
+        )
+        return
+
     if not AI_API_KEY:
         await message.reply_text(
             "AI is not connected yet. The bot administrator must add AI_API_KEY "
