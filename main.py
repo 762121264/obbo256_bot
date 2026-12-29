@@ -31,23 +31,49 @@ SYSTEM_PROMPT = (
     "Do not claim to have performed actions you have not performed."
 )
 
-MENU = InlineKeyboardMarkup(
-    [
-        [InlineKeyboardButton("Ask AI", callback_data="ask_ai")],
-        [
-            InlineKeyboardButton("Help", callback_data="help"),
-            InlineKeyboardButton("About", callback_data="about"),
-        ],
-    ]
-)
+def main_menu() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Ask AI", callback_data="ask_ai"),
+         InlineKeyboardButton("New Thread", callback_data="thread_new")],
+        [InlineKeyboardButton("My Threads", callback_data="thread_list")],
+        [InlineKeyboardButton("Help", callback_data="help"),
+         InlineKeyboardButton("About", callback_data="about")],
+    ])
+
+
+MENU = main_menu()
+
+
+def thread_store(context: ContextTypes.DEFAULT_TYPE) -> dict:
+    return context.user_data.setdefault("threads", {})
+
+
+def active_thread(context: ContextTypes.DEFAULT_TYPE) -> dict:
+    threads = thread_store(context)
+    thread_id = context.user_data.get("active_thread")
+    if thread_id not in threads:
+        thread_id = "general"
+        threads.setdefault(thread_id, {"title": "General", "history": []})
+        context.user_data["active_thread"] = thread_id
+    return threads[thread_id]
+
+
+def threads_keyboard(context: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("＋ New Thread", callback_data="thread_new")]]
+    for thread_id, item in thread_store(context).items():
+        rows.append([InlineKeyboardButton(
+            ("✓ " if thread_id == context.user_data.get("active_thread") else "") + item["title"][:40],
+            callback_data="thread_open:" + thread_id,
+        )])
+    return InlineKeyboardMarkup(rows)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data["awaiting_prompt"] = False
     await update.effective_message.reply_text(
         "Welcome to Obbo256 Bot!\n\n"
-        "Your general-purpose AI assistant. Choose an option below or send /help. "
-        "I can remember the recent conversation while the bot is running.",
+        "Your general-purpose AI assistant. Create separate threads for different topics. "
+        "Use /threads to manage your conversations.",
         reply_markup=MENU,
     )
 
@@ -73,20 +99,60 @@ async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
-async def new_chat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    context.user_data["conversation_history"] = []
-    context.user_data["awaiting_prompt"] = False
+async def new_thread(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    import uuid
+    threads = thread_store(context)
+    thread_id = uuid.uuid4().hex[:8]
+    title = "Thread " + str(len(threads) + 1)
+    threads[thread_id] = {"title": title, "history": []}
+    context.user_data["active_thread"] = thread_id
     await update.effective_message.reply_text(
-        "A new conversation has started. Your next question will not use earlier chat context.",
-        reply_markup=MENU,
+        "Created and opened: " + title, reply_markup=threads_keyboard(context)
+    )
+
+
+async def list_threads(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not thread_store(context):
+        thread_store(context)["general"] = {"title": "General", "history": []}
+        context.user_data["active_thread"] = "general"
+    await update.effective_message.reply_text(
+        "Your conversations. Select one to open it:",
+        reply_markup=threads_keyboard(context),
+    )
+
+
+async def rename_thread(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    title = " ".join(context.args).strip()
+    if not title:
+        await update.effective_message.reply_text("Usage: /rename Your new title")
+        return
+    active_thread(context)["title"] = title[:60]
+    await update.effective_message.reply_text(
+        "Active thread renamed to: " + title[:60], reply_markup=threads_keyboard(context)
+    )
+
+
+async def delete_thread(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    threads = thread_store(context)
+    current = context.user_data.get("active_thread", "general")
+    if current in threads:
+        del threads[current]
+    if not threads:
+        threads["general"] = {"title": "General", "history": []}
+    context.user_data["active_thread"] = next(iter(threads))
+    await update.effective_message.reply_text(
+        "The active thread has been deleted. Switched to "
+        + threads[context.user_data["active_thread"]]["title"] + ".",
+        reply_markup=threads_keyboard(context),
     )
 
 
 async def forget_history(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    context.user_data.pop("conversation_history", None)
+    for item in thread_store(context).values():
+        item["history"] = []
     context.user_data["awaiting_prompt"] = False
     await update.effective_message.reply_text(
-        "Your conversation history in this running bot session has been cleared.",
+        "Conversation history in all your threads has been cleared.",
         reply_markup=MENU,
     )
 
@@ -108,6 +174,31 @@ async def menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             "Obbo256 Bot is an independent, general-purpose Telegram AI assistant.",
             reply_markup=MENU,
         )
+    elif query.data == "thread_new":
+        import uuid
+        threads = thread_store(context)
+        thread_id = uuid.uuid4().hex[:8]
+        title = "Thread " + str(len(threads) + 1)
+        threads[thread_id] = {"title": title, "history": []}
+        context.user_data["active_thread"] = thread_id
+        await query.message.reply_text("Created and opened: " + title,
+                                       reply_markup=threads_keyboard(context))
+    elif query.data == "thread_list":
+        if not thread_store(context):
+            thread_store(context)["general"] = {"title": "General", "history": []}
+            context.user_data["active_thread"] = "general"
+        await query.message.reply_text("Choose a conversation to open:",
+                                       reply_markup=threads_keyboard(context))
+    elif query.data.startswith("thread_open:"):
+        thread_id = query.data.split(":", 1)[1]
+        if thread_id in thread_store(context):
+            context.user_data["active_thread"] = thread_id
+            await query.message.reply_text(
+                "Opened: " + thread_store(context)[thread_id]["title"],
+                reply_markup=MENU,
+            )
+        else:
+            await query.message.reply_text("That thread is no longer available.")
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -146,7 +237,7 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     context.user_data["awaiting_prompt"] = False
     status = await message.reply_text("Thinking…")
 
-    history = context.user_data.setdefault("conversation_history", [])
+    history = active_thread(context)["history"]
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend(history[-MAX_HISTORY_MESSAGES:])
     messages.append({"role": "user", "content": prompt[:12000]})
@@ -182,7 +273,7 @@ async def ask_ai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 {"role": "assistant", "content": answer[:12000]},
             ]
         )
-        context.user_data["conversation_history"] = history[-MAX_HISTORY_MESSAGES:]
+        active_thread(context)["history"] = history[-MAX_HISTORY_MESSAGES:]
         await status.edit_text(answer[:4000])
 
     except httpx.HTTPStatusError as exc:
@@ -206,7 +297,10 @@ def main() -> None:
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("about", about_command))
     app.add_handler(CommandHandler("cancel", cancel))
-    app.add_handler(CommandHandler("newchat", new_chat))
+    app.add_handler(CommandHandler("newthread", new_thread))
+    app.add_handler(CommandHandler("threads", list_threads))
+    app.add_handler(CommandHandler("rename", rename_thread))
+    app.add_handler(CommandHandler("deletethread", delete_thread))
     app.add_handler(CommandHandler("forget", forget_history))
     app.add_handler(CallbackQueryHandler(menu_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ask_ai))
